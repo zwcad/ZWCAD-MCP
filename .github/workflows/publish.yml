@@ -105,11 +105,8 @@ jobs:
 
       # 用 PyPI 的 OIDC 受信发布，不需要在仓库里存 API token。
       # 需要在 PyPI 项目设置里配置：本仓库 + 本 workflow 文件名。
-      # 关闭 PEP 740 attestations 以避免 rekor.sigstore.dev 偶发 500 阻断正常发包。
       - name: 发布
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          attestations: false
 
   offline:
     name: 构建离线包并发布 Release
