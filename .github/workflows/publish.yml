@@ -1,0 +1,270 @@
+name: Publish
+
+# 打 tag 即发布（tag 形如 v0.3.2）。
+#
+# 本仓库同时发布到两个渠道，包名相同（都叫 zwcad-mcp）：
+# - npm：Node 启动器 + Python 源码，用户 `npx zwcad-mcp`
+# - PyPI：仅 Python 源码，用户 `uvx zwcad-mcp`
+#
+# 两者版本号由 scripts/sync-version.py 保证一致（CI 里会检查）。
+#
+# 校验逻辑不在这里重复，统一由 ci.yml 负责——同一份规则写两遍，
+# 迟早会口径不一致。这里只做「确认 ci.yml 通过 → 发布」。
+on:
+  push:
+    tags:
+      - 'v*'
+  # 支持从指定 tag 单独补发 PyPI（用于 npm/Release 已成功、仅 PyPI 失败时的断点续发）
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要补发到 PyPI 的 tag（例如 v1.5.1）'
+        required: true
+        type: string
+
+jobs:
+  # 复用 ci.yml 的校验流程：只有它全绿才继续发布。
+  # 这样打 tag 时不会绕过任何检查。
+  ci:
+    name: 复用 CI 校验
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/ci.yml
+
+  npm:
+    name: 发布到 npm
+    needs: ci
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    # 声明 environment 才会出现在仓库首页的 Deployments 里。
+    # 纯展示用途，不要给它加保护规则（审批/等待），否则发布会卡住等人。
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/zwcad-mcp
+    permissions:
+      contents: read
+      id-token: write # npm provenance 需要
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: 发布
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  pypi:
+    name: 发布到 PyPI
+    # 依赖 npm 是为了「npm 失败时 PyPI 不再单独跑」——避免反向分裂
+    # （PyPI 发出去、npm 没有）。它无法消除分裂本身：npm 一旦发出就不可撤回，
+    # 此时 PyPI 再失败，仍然是「npm 已发、PyPI 未发」。
+    # 真实收益是顺序确定：从 CI 结论能一眼看出卡在哪个渠道。
+    needs: [ci, npm]
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'push' && needs.ci.result == 'success' && needs.npm.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/zwcad-mcp
+    permissions:
+      # 显式声明 permissions 后，未列出的 scope 会降为 none。
+      # checkout 在公开仓库上靠匿名 clone 也能工作（实测 contents: none 时
+      # 该步骤仍成功），但显式给 read 更稳妥，也与上面的 npm job 保持一致。
+      contents: read
+      id-token: write # Trusted Publishing，无需 API token
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 构建 wheel 与 sdist
+        run: |
+          python -m pip install --quiet --disable-pip-version-check build
+          python -m build
+
+      - name: 校验产物版本与 tag 一致
+        shell: bash
+        run: |
+          REF_TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          TAG="${REF_TAG#v}"
+          WHEEL=$(ls dist/*.whl | head -1)
+          echo "tag=$TAG wheel=$WHEEL"
+          case "$WHEEL" in
+            *"$TAG"*) echo "版本一致" ;;
+            *) echo "::error::wheel 版本与 tag ($TAG) 不一致"; exit 1 ;;
+          esac
+
+      # 用 PyPI 的 OIDC 受信发布，不需要在仓库里存 API token。
+      # 需要在 PyPI 项目设置里配置：本仓库 + 本 workflow 文件名。
+      # 关闭 PEP 740 attestations 以避免 rekor.sigstore.dev 偶发 500 阻断正常发包。
+      - name: 发布
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          attestations: false
+
+  offline:
+    name: 构建离线包并发布 Release
+    needs: ci
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    environment:
+      name: release
+      url: https://github.com/zwcad/ZWCAD-MCP/releases
+    permissions:
+      contents: write # 上传 Release 附件需要
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 离线包自带 Python 与依赖，面向「无 Python、无网络、不允许自行安装」
+      # 的产线机器。构建需要联网下载依赖，但产物本身零网络依赖。
+      - name: 构建离线包
+        run: node scripts/build-offline.js
+
+      # 同时挂 whl 与 sdist：内网环境无法访问 PyPI 时可直接下载后本地安装。
+      # 这一步与 pypi job 的构建重复，但换来「所有产物都在 Release 上」，
+      # 比用 artifact 跨 job 传递简单，几十秒的成本可以接受。
+      - name: 构建 wheel 与 sdist
+        run: |
+          python -m pip install --quiet --disable-pip-version-check build
+          python -m build
+
+      # WorkBuddy 连接器包：可直接上传到开放平台的 zip。
+      # 平台审核会比对 connector-meta.json 的 version 与 mcp.json 实际拉取的版本，
+      # 两者不一致会被判定「声明版本与实际不符」而退回。所以这里打出的包
+      # 必须与 tag 同版本，下面有校验。
+      - name: 构建 WorkBuddy 连接器包
+        run: node scripts/build-connector.js
+
+      - name: 校验产物
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          echo "tag=$TAG"
+
+          ZIP=$(ls dist-offline/*.zip | head -1)
+          echo "离线包: $ZIP"
+          case "$ZIP" in
+            *"$TAG"*) echo "  OK 版本一致" ;;
+            *) echo "::error::离线包版本与 tag ($TAG) 不一致"; exit 1 ;;
+          esac
+
+          WHEEL=$(ls dist/*.whl | head -1)
+          echo "wheel: $WHEEL"
+          case "$WHEEL" in
+            *"$TAG"*) echo "  OK 版本一致" ;;
+            *) echo "::error::wheel 版本与 tag ($TAG) 不一致"; exit 1 ;;
+          esac
+
+          # 连接器包的版本藏在 connector-meta.json 里，必须单独查
+          META=$(ls dist/workbuddy/zwcad-mcp/connector-meta.json | head -1)
+          META_VER=$(node -p "require('./$META').version")
+          echo "连接器: $META -> $META_VER"
+          if [ "$META_VER" != "$TAG" ]; then
+            echo "::error::connector-meta.json 的 version ($META_VER) 与 tag ($TAG) 不一致"
+            exit 1
+          fi
+          echo "  OK 版本一致"
+
+          ls -lh dist-offline/ dist/
+
+      # 把需要上传市场的连接器打成单一 zip。
+      #
+      # 平台名不写死：问 build-connector.js 要 uploadable 列表。
+      # 将来新增可上传平台时，只改 PLATFORMS 里的 uploadable 标记，
+      # 这个 workflow 不用动。
+      #
+      # 平台要求包根目录下直接是 connector-meta.json / mcp.json / icon.png，
+      # 所以从连接器目录内部打包，不要多套一层。
+      - name: 打包需上传的连接器
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF -replace '^refs/tags/v', ''
+          $items = node scripts/build-connector.js --list-uploadable
+          if (-not $items) { Write-Error "没有可上传的连接器"; exit 1 }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          foreach ($item in $items) {
+            $parts = $item.Split(':')
+            $platform = $parts[0]
+            $connector = $parts[1]
+            $src = "dist\$platform\$connector"
+
+            if (-not (Test-Path $src)) { Write-Error "找不到 $src"; exit 1 }
+
+            # 命名统一为 <包名>-<版本>-<附加信息>，与 wheel 和离线包保持一致：
+            #   zwcad_mcp-1.2.0-py3-none-any.whl         （PEP 427 强制，包名-版本-…）
+            #   zwcad-mcp-1.2.0-win-x64-offline.zip      （包名-版本-平台-用途）
+            #   zwcad-mcp-1.2.0-connector-workbuddy.zip  （包名-版本-用途-平台）
+            # 版本号位置一致，同类附件天然按版本聚集。
+            $out = "$connector-$tag-connector-$platform.zip"
+            if (Test-Path $out) { Remove-Item $out -Force }
+            Compress-Archive -Path "$src\*" -DestinationPath $out -CompressionLevel Optimal
+
+            Write-Output "生成 $out  ($([math]::Round((Get-Item $out).Length/1KB,1)) KB)"
+            Write-Output "--- 包内文件 ---"
+            [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $out)).Entries |
+              ForEach-Object { Write-Output "  $($_.FullName)" }
+          }
+
+      - name: 上传到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-offline/*.zip
+            dist/*.whl
+            dist/*.tar.gz
+            *-connector-*.zip
+          generate_release_notes: true
+          body: |
+            ## 安装方式
+
+            | 渠道 | 命令 |
+            |---|---|
+            | npm | `npx -y zwcad-mcp` |
+            | PyPI | `pip install zwcad-mcp` |
+            | **uvx** | `uvx zwcad-mcp` |
+            | 离线包 | 下载下方 `*-offline.zip`，解压即用 |
+            | 本地 whl | 下载 `*.whl` 后 `uvx --from <文件路径> zwcad-mcp` |
+
+            ## Release 附件说明
+
+            | 文件 | 用途 | 使用前提 |
+            |---|---|---|
+            | `*-offline.zip` | 完整运行环境 | 无 Python、无外网、不允许自行安装 |
+            | `*.whl` | Python 安装包 | 有 Python 或 uv，且能访问 PyPI（或内网镜像） |
+            | `*.tar.gz` | 源码包 | 需要自行构建时 |
+            | `zwcad-mcp-<版本>-connector-<平台>.zip` | 连接器包 | 上传到对应平台的开放市场 |
+
+            > 所有产物版本号一致（均来自同一 tag）。连接器的
+            > `connector-meta.json` 版本与 npm 上实际拉取的版本相同，
+            > 避免审核时出现「声明版本与实际不符」。
+
+            ### 离线包说明
+
+            面向**无 Python 环境、无外网、不允许自行安装**的产线机器：
+
+            - 自带便携式 Python 与全部依赖，**不需要联网**
+            - 解压后按包内 `使用说明.txt` 配置客户端
+            - 推荐用 `node bridge.js` 启动（自动处理 PYTHONPATH）
+            - 机器无 Node 时可用纯 Python 方式，配置见说明文件
+
+            > 离线包与 npm、PyPI 渠道版本号一致，工具集相同。
