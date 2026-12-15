@@ -238,8 +238,8 @@ PR 创建后自动运行（见 `.github/workflows/ci.yml`）：
 | 检查项 | 怎么确认 |
 |---|---|
 | **PyPI Trusted Publisher 已配置** | https://pypi.org/manage/project/zwcad-mcp/settings/publishing/ 里存在：Owner `zwcad`、Repository `ZWCAD-MCP`、Workflow `publish.yml`、Environment `pypi` |
-| **GitHub environment `pypi` 已建** | 仓库 Settings → Environments |
-| **npm token 有效** | 仓库 Secrets 里的 `NPM_TOKEN` 未过期（granular token 默认 90 天） |
+| **GitHub environments 已建** | 仓库 Settings → Environments 存在 `npm`、`pypi`（与 `release`） |
+| **npm Trusted Publisher 已配置** | https://www.npmjs.com/package/zwcad-mcp/access 里已绑定 `zwcad/ZWCAD-MCP`、`publish.yml`、Environment `npm`（OIDC 免 token 发布，需要 `npm >= 11.5.1`） |
 | **版本号已同步** | `python scripts/sync-version.py --check` 通过 |
 | **npm 上该版本不存在** | `npm view zwcad-mcp version` 比对；已存在的版本号无法重复发布 |
 | **离线包 job 的 `contents: write` 权限** | `publish.yml` 的 `offline` job 需要该权限才能上传 Release 附件；缺了会在「上传到 GitHub Release」步骤失败，而此时 npm/PyPI 已经发成功了 |

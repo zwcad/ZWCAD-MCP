@@ -42,19 +42,18 @@ jobs:
       url: https://www.npmjs.com/package/zwcad-mcp
     permissions:
       contents: read
-      id-token: write # npm provenance 需要
+      id-token: write # Trusted Publishing (OIDC) 与 npm provenance 需要，无需 NPM_TOKEN
     steps:
       - uses: actions/checkout@v4
 
+      # npm Trusted Publishing 要求 npm >= 11.5.1；Node 24 自带符合要求的 npm，
+      # 且不设置 registry-url / NODE_AUTH_TOKEN，让 npm 自动通过 OIDC 换取临时发布令牌。
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
+          node-version: '24'
 
       - name: 发布
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   pypi:
     name: 发布到 PyPI
