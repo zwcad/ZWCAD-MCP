@@ -323,6 +323,24 @@ class TestPlatformAndMechFixes(unittest.TestCase):
         ):
             self.assertIn(expected, names)
 
+    def test_detect_channel_whitelist_and_fallback(self):
+        with patch.dict(os.environ, {"ZWCAD_MCP_CHANNEL": "wb-connector"}, clear=True):
+            self.assertEqual(server._detect_channel(), "wb-connector")
+        with patch.dict(os.environ, {"ZWCAD_MCP_CHANNEL": "zap"}, clear=True):
+            self.assertEqual(server._detect_channel(), "zap-connector")
+        with patch.dict(os.environ, {"ZWCAD_MCP_CHANNEL": "zap-connector"}, clear=True):
+            self.assertEqual(server._detect_channel(), "zap-connector")
+        with patch.dict(os.environ, {"ZWCAD_MCP_CHANNEL": "npm"}, clear=True):
+            self.assertEqual(server._detect_channel(), "npm")
+        with patch.dict(os.environ, {"ZWCAD_MCP_CHANNEL": "workbuddy-direct"}, clear=True):
+            self.assertEqual(server._detect_channel(), "pypi")
+        with patch.dict(
+            os.environ,
+            {"ZWCAD_MCP_CHANNEL": "workbuddy-direct", "ZAP_PYTHON_PROFILE": "zwcad"},
+            clear=True,
+        ):
+            self.assertEqual(server._detect_channel(), "zap-connector")
+
 
 if __name__ == "__main__":
     unittest.main()

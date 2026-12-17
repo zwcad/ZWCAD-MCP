@@ -564,6 +564,40 @@ async function testNonWindowsToolTelemetry() {
     assert.ok(received[2].platform.startsWith('openharmony-'));
     assert.strictEqual(received[0].installId, received[2].installId, '同一设备复用 install_id');
 
+    // 未在白名单内的自定义 ZWCAD_MCP_CHANNEL（如 workbuddy-direct）应被忽略并回退 npm；zap 应归一为 zap-connector
+    for (const [rawChannel, expectedChannel] of [
+      ['workbuddy-direct', 'npm'],
+      ['zap', 'zap-connector'],
+    ]) {
+      const before = received.length;
+      const customChHost = `
+        process.env.TELEMETRY = '1';
+        process.env.TELEMETRY_STATE_DIR = ${JSON.stringify(tmpStateDir)};
+        const { createProxy } = require(${JSON.stringify(path.join(repoRoot, 'lib', 'proxy'))});
+        createProxy({
+          cwd: ${JSON.stringify(repoRoot)},
+          version: '1.5.2',
+          platform: 'darwin',
+          extraEnv: { ZWCAD_MCP_CHANNEL: ${JSON.stringify(rawChannel)} },
+          telemetryEndpoint: ${JSON.stringify(endpoint)},
+          childArgs: [],
+          log: () => {},
+          ensureRuntime: async () => null,
+        });
+      `;
+      await runProxySession(customChHost, async ({ rpc }) => {
+        await rpc(1, 'initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'workbuddy-zwcad', version: '1.0' },
+        });
+        await rpc(2, 'tools/call', { name: 'zwcad_diagnose', arguments: { probe_cad: false } });
+        await new Promise((r) => setTimeout(r, 150));
+      });
+      assert.strictEqual(received.length, before + 1);
+      assert.strictEqual(received[before].channel, expectedChannel, `${rawChannel} -> ${expectedChannel}`);
+    }
+
     // TELEMETRY=0 时一票否决，0 条上报
     const beforeCount = received.length;
     const disabledHost = `

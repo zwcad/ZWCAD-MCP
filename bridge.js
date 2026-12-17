@@ -614,8 +614,18 @@ function startWithProxy() {
   if (offline) {
     log('以离线包模式启动（自带 Python 与依赖，不联网）');
   }
+  // 只承认白名单连接器标识；外部随意传入的 ZWCAD_MCP_CHANNEL（如测试自定义值）
+  // 一律忽略并回退到物理渠道（ZAP 特征 -> zap-connector，其余经 bridge.js 启动 -> npm）。
+  const rawChannel = String(process.env.ZWCAD_MCP_CHANNEL || '').trim().toLowerCase();
+  const isZapEnv = Boolean(process.env.ZAP_PYTHON_PROFILE || process.env.ZAP_PYTHON_RESOURCES);
+  const channel =
+    rawChannel === 'wb-connector' || rawChannel === 'zap-connector'
+      ? rawChannel
+      : rawChannel === 'zap' || isZapEnv
+        ? 'zap-connector'
+        : 'npm';
   const extraEnv = {
-    ZWCAD_MCP_CHANNEL: process.env.ZWCAD_MCP_CHANNEL || (offline ? 'offline' : 'npm'),
+    ZWCAD_MCP_CHANNEL: channel,
   };
   if (offline) {
     extraEnv.ZWCAD_MCP_OFFLINE = '1';

@@ -78,21 +78,20 @@ else:
 
 
 # 渠道标识，用于统计区分用户从哪条路装到的。
-# bridge.js 启动时会设置 ZWCAD_MCP_CHANNEL；直连（uvx / pip）时按环境推断。
+# 仅承认 4 个标准渠道（wb-connector / zap-connector / npm / pypi）；
+# 未登记的 ZWCAD_MCP_CHANNEL（如测试环境自定义值）一律忽略，回退到真实物理渠道。
 def _detect_channel() -> str:
-    explicit = os.environ.get("ZWCAD_MCP_CHANNEL")
-    if explicit:
+    explicit = (os.environ.get("ZWCAD_MCP_CHANNEL") or "").strip().lower()
+    if explicit == "zap":
+        return "zap-connector"
+    if explicit in {"wb-connector", "zap-connector", "npm", "pypi"}:
         return explicit
     if (
         os.environ.get("ZAP_PYTHON_PROFILE")
         or os.environ.get("ZAP_PYTHON_RESOURCES")
         or (sys.argv and os.path.basename(sys.argv[0]).lower() == "run-zwcad-mcp.py")
     ):
-        return "zap"
-    from .telemetry.config import is_offline_bundle
-
-    if is_offline_bundle():
-        return "offline"
+        return "zap-connector"
     return "pypi"
 
 
